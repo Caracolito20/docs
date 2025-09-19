@@ -1,0 +1,924 @@
+% === ADM1_humeda.m ===
+% Simulador ADM1-XP para codigestión de Sustrato Principal + Co-Sustrato (opcional) + estiércol vacuno
+clc; clear;
+
+%% === BLOQUE 1. CONFIGURACIÓN INICIAL Y LECTURA DE DATOS ===
+% -------------------------------------------------------------------------
+% Este bloque carga los parámetros del inóculo y los sustratos desde
+% el archivo Excel, y solicita la entrada del usuario para configurar la
+% simulación de codigestión.
+% -------------------------------------------------------------------------
+
+% Parámetros de configuración general
+densidad_mezcla_g_por_L = 1000; % [g/L] - Densidad aproximada de la mezcla
+ruta_datos = 'datos_sustratos.xlsx'; % Nombre del archivo excel de datos
+
+% --- Lectura de parámetros del Inóculo (Estiércol Vacuno) ---
+try
+    inoculo_data = readtable(ruta_datos, 'Sheet', 'Inoculo');
+    % Los valores del inóculo se leen como porcentajes o concentraciones
+    inoculo.TS   = inoculo_data.Valor(strcmp(inoculo_data.Parametro, 'TS'));  % [% en base húmeda]
+    inoculo.VS   = inoculo_data.Valor(strcmp(inoculo_data.Parametro, 'VS'));  % [% en base húmeda]
+    inoculo.COD  = inoculo_data.Valor(strcmp(inoculo_data.Parametro, 'COD')); % [g COD/L en base húmeda]
+    inoculo.TAN  = inoculo_data.Valor(strcmp(inoculo_data.Parametro, 'TAN')); % [g N/L en base húmeda]
+    inoculo.pH   = inoculo_data.Valor(strcmp(inoculo_data.Parametro, 'pH'));  % [Adimensional]
+    inoculo.Alcalinidad = inoculo_data.Valor(strcmp(inoculo_data.Parametro, 'Alcalinidad')); % [mol/L]
+    catch ME
+    error('Error al cargar datos del inóculo desde el archivo: %s. Verifique que la hoja "Inoculo" y los parámetros sean correctos.', ME.message);
+end
+% Inicializar campos de la estructura inoculo
+    inoculo.Xch = 0;  % Carbohidratos en el inóculo
+    inoculo.Xpr = 0;  % Proteínas en el inóculo
+    inoculo.Xli = 0;  % Lípidos en el inóculo
+    inoculo.Xi = 0;   % Sólidos inertes en el inóculo
+    inoculo.Xac = 0.01;  % Biomasa acetoclástica en el inóculo
+    inoculo.Xh2 = 0.01;  % Biomasa hidrogenotrófica en el inóculo
+    inoculo.Xbu = 0.005;  % Biomasa butirato-degradadora en el inóculo
+    inoculo.Xpro = 0.005; % Biomasa propionato-degradadora en el inóculo
+    inoculo.Xsu  = 0.01;  % Biomasa acidogénica (g DQO/g DQO inóculo)
+    inoculo.Xc  = 0;      % Composite particulado del inóculo (g DQO/g DQO inóculo)
+
+% --- Selección y carga del Sustrato Principal ---
+fprintf('\n=== SELECCIONE EL SUSTRATO PRINCIPAL ===\n');
+fprintf('1. Café\n2. Plátano\n3. Maíz\n4. Cacao\n');
+op_sustrato_principal = input('Opción de Sustrato Principal: ');
+switch op_sustrato_principal
+    case 1, hoja_excel_principal = 'Cafe';
+    case 2, hoja_excel_principal = 'Platano';
+    case 3, hoja_excel_principal = 'Maiz';
+    case 4, hoja_excel_principal = 'Cacao';
+    otherwise, error('Opción inválida para Sustrato Principal. Ingrese 1, 2, 3 o 4.');
+end
+
+try
+    sustrato_principal_data = readtable(ruta_datos, 'Sheet', hoja_excel_principal);
+    sustrato_principal.Nombre = hoja_excel_principal;
+    % Parámetros de composición y degradabilidad
+    sustrato_principal.TS = sustrato_principal_data.Valor(strcmp(sustrato_principal_data.Parametro, 'TS'));  % [% en base húmeda]
+    sustrato_principal.VS = sustrato_principal_data.Valor(strcmp(sustrato_principal_data.Parametro, 'VS'));  % [% en base húmeda]
+    sustrato_principal.C = sustrato_principal_data.Valor(strcmp(sustrato_principal_data.Parametro, 'C'));    % [% en base seca (TS)]
+    sustrato_principal.H = sustrato_principal_data.Valor(strcmp(sustrato_principal_data.Parametro, 'H'));    % [% en base seca (TS)]
+    sustrato_principal.O = sustrato_principal_data.Valor(strcmp(sustrato_principal_data.Parametro, 'O'));    % [% en base seca (TS)]
+    sustrato_principal.N = sustrato_principal_data.Valor(strcmp(sustrato_principal_data.Parametro, 'N'));    % [% en base seca (TS)]
+    sustrato_principal.S = sustrato_principal_data.Valor(strcmp(sustrato_principal_data.Parametro, 'S'));    % [% en base seca (TS)]
+    sustrato_principal.Lignina = sustrato_principal_data.Valor(strcmp(sustrato_principal_data.Parametro, 'Lignina')); % [% sobre VS]
+    sustrato_principal.Celulosa = sustrato_principal_data.Valor(strcmp(sustrato_principal_data.Parametro, 'Celulosa')); % [% sobre VS]
+    sustrato_principal.Hemicelulosa = sustrato_principal_data.Valor(strcmp(sustrato_principal_data.Parametro, 'Hemicelulosa')); % [% sobre VS]
+    sustrato_principal.pH = sustrato_principal_data.Valor(strcmp(sustrato_principal_data.Parametro, 'pH'));  % [Adimensional]
+    % Tasas de hidrólisis
+    sustrato_principal.k_hyd_ch = sustrato_principal_data.Valor(strcmp(sustrato_principal_data.Parametro, 'k_hyd_ch')); % [1/d]
+    sustrato_principal.k_hyd_pr = sustrato_principal_data.Valor(strcmp(sustrato_principal_data.Parametro, 'k_hyd_pr')); % [1/d]
+    sustrato_principal.k_hyd_li = sustrato_principal_data.Valor(strcmp(sustrato_principal_data.Parametro, 'k_hyd_li')); % [1/d]
+catch ME
+    error('Error al cargar datos del sustrato principal desde la hoja "%s": %s', hoja_excel_principal, ME.message);
+end
+% -------------------------------------------------------------------------
+% CÁLCULO Y NORMALIZACIÓN DE LAS FRACCIONES DE COMPOSICIÓN DEL SUSTRATO PRINCIPAL
+% -------------------------------------------------------------------------
+% Estimar Carbohidratos y Proteínas a partir de los datos leídos
+sustrato_principal.Carbohidratos = (sustrato_principal.Celulosa + sustrato_principal.Hemicelulosa)/100; % [fracción de VS]
+% El factor 6.25 es un estándar que convierte la masa de N a masa de proteína (asumiendo 16% de N)
+sustrato_principal.Proteinas = (sustrato_principal.N)/100 * 6.25; % [fracción de VS]
+% Calcular la suma de las fracciones degradables
+suma_fracciones = sustrato_principal.Carbohidratos + sustrato_principal.Proteinas + (sustrato_principal.Lignina/100); % [fracción de VS]
+
+% Normalizar fracciones si la suma excede el 100%
+if suma_fracciones > 100
+    warning('La suma de Carbohidratos (%.2f%%), Proteínas (%.2f%%) y Lignina (%.2f%%) excede el 100%% del VS del sustrato principal. Normalizando fracciones y asumiendo 0%% Lípidos.', ...
+            sustrato_principal.Carbohidratos, sustrato_principal.Proteinas, sustrato_principal.Lignina);
+    factor_norm = 100 / suma_fracciones;
+    sustrato_principal.Carbohidratos = sustrato_principal.Carbohidratos * factor_norm;
+    sustrato_principal.Proteinas = sustrato_principal.Proteinas * factor_norm;
+    sustrato_principal.Lipidos = 0;
+    sustrato_principal.Lignina = (sustrato_principal.Lignina/100) * factor_norm;
+else
+    % Lípidos son el remanente para completar el 100%
+    sustrato_principal.Lipidos = 100 - suma_fracciones;
+end
+
+% --- Selección y carga del Co-sustrato (opcional) ---
+usar_co_sustrato = input('\n¿Desea agregar un co-sustrato? (1 = Sí, 0 = No): ');
+if usar_co_sustrato == 1
+    fprintf('\n=== SELECCIONE CO-SUSTRATO ===\n');
+    fprintf('1. Café\n2. Plátano\n3. Maíz\n4. Cacao\n');
+    op_co_sustrato = input('Opción: ');
+    
+    switch op_co_sustrato
+        case 1, hoja_excel_co_sustrato = 'Cafe';
+        case 2, hoja_excel_co_sustrato = 'Platano';
+        case 3, hoja_excel_co_sustrato = 'Maiz';
+        case 4, hoja_excel_co_sustrato = 'Cacao';
+        otherwise, error('Opción inválida para Co-sustrato. Ingrese 1, 2, 3 o 4.');
+    end
+    
+    try
+        co_sustrato_data = readtable(ruta_datos, 'Sheet', hoja_excel_co_sustrato);
+        co_sustrato.Nombre = hoja_excel_co_sustrato;
+        % Parámetros de composición y degradabilidad
+        co_sustrato.TS = co_sustrato_data.Valor(strcmp(co_sustrato_data.Parametro, 'TS')); % [% en base húmeda]
+        co_sustrato.VS = co_sustrato_data.Valor(strcmp(co_sustrato_data.Parametro, 'VS')); % [% en base húmeda]
+        co_sustrato.C = co_sustrato_data.Valor(strcmp(co_sustrato_data.Parametro, 'C'));   % [% en base seca (TS)]
+        co_sustrato.H = co_sustrato_data.Valor(strcmp(co_sustrato_data.Parametro, 'H'));   % [% en base seca (TS)]
+        co_sustrato.O = co_sustrato_data.Valor(strcmp(co_sustrato_data.Parametro, 'O'));   % [% en base seca (TS)]
+        co_sustrato.N = co_sustrato_data.Valor(strcmp(co_sustrato_data.Parametro, 'N'));   % [% en base seca (TS)]
+        co_sustrato.S = co_sustrato_data.Valor(strcmp(co_sustrato_data.Parametro, 'S'));   % [% en base seca (TS)]
+        co_sustrato.Lignina = co_sustrato_data.Valor(strcmp(co_sustrato_data.Parametro, 'Lignina')); % [% sobre VS]
+        co_sustrato.Celulosa = co_sustrato_data.Valor(strcmp(co_sustrato_data.Parametro, 'Celulosa')); % [% sobre VS]
+        co_sustrato.Hemicelulosa = co_sustrato_data.Valor(strcmp(co_sustrato_data.Parametro, 'Hemicelulosa')); % [% sobre VS]
+        co_sustrato.pH = co_sustrato_data.Valor(strcmp(co_sustrato_data.Parametro, 'pH')); % [Adimensional]
+        % Tasas de hidrólisis
+        co_sustrato.k_hyd_ch = co_sustrato_data.Valor(strcmp(co_sustrato_data.Parametro, 'k_hyd_ch')); % [1/d]
+        co_sustrato.k_hyd_pr = co_sustrato_data.Valor(strcmp(co_sustrato_data.Parametro, 'k_hyd_pr')); % [1/d]
+        co_sustrato.k_hyd_li = co_sustrato_data.Valor(strcmp(co_sustrato_data.Parametro, 'k_hyd_li')); % [1/d]
+    catch ME
+        error('Error al cargar datos del co-sustrato desde la hoja "%s": %s', hoja_excel_co_sustrato, ME.message);
+    end
+
+% CÁLCULO Y NORMALIZACIÓN DE LAS FRACCIONES DE COMPOSICIÓN DEL CO-SUSTRATO
+    co_sustrato.Carbohidratos = (co_sustrato.Celulosa + co_sustrato.Hemicelulosa)/100; % [fracción de VS seca]
+    co_sustrato.Proteinas = (co_sustrato.N/100) * 6.25; % [fracción de VS seca]
+    suma_fracciones_co = co_sustrato.Carbohidratos + co_sustrato.Proteinas + (co_sustrato.Lignina/100); % [fracción de VS seca]
+    
+    % Normalizar fracciones si la suma excede el 100%
+    if suma_fracciones_co > 100
+        warning('La suma de Carbohidratos (%.2f%%), Proteínas (%.2f%%) y Lignina (%.2f%%) del co-sustrato excede el 100%% del VS. Normalizando.', ...
+                co_sustrato.Carbohidratos, co_sustrato.Proteinas, co_sustrato.Lignina);
+        factor_norm = 100 / suma_fracciones_co;
+        co_sustrato.Carbohidratos = co_sustrato.Carbohidratos * factor_norm;
+        co_sustrato.Proteinas = co_sustrato.Proteinas * factor_norm;
+        co_sustrato.Lipidos = 0;
+        co_sustrato.Lignina = (co_sustrato.Lignina/100) * factor_norm;
+    else
+        % Lípidos son el remanente
+        co_sustrato.Lipidos = 100 - suma_fracciones_co;
+    end
+    
+    porcentaje_vs_sustrato_principal = input(sprintf('Ingrese el %% de VS de %s en la mezcla (ej. 70): ', sustrato_principal.Nombre));
+    if porcentaje_vs_sustrato_principal >= 100 || porcentaje_vs_sustrato_principal <= 0
+        error('El %% de VS del Sustrato Principal debe estar entre 0 y 100 cuando hay co-sustrato.');
+    end
+else
+    % Inicializar estructura co_sustrato vacía para evitar errores en bloques posteriores
+    co_sustrato = struct('Nombre', 'Ninguno', 'TS', 0, 'VS', 0, 'C', 0, 'H', 0, 'O', 0, 'N', 0, 'S', 0,...
+                         'Lignina', 0, 'Celulosa', 0, 'Hemicelulosa', 0, 'pH', 0, ...
+                         'k_hyd_ch', 0, 'k_hyd_pr', 0, 'k_hyd_li', 0, ...
+                         'Carbohidratos', 0, 'Proteinas', 0, 'Lipidos', 0);
+    porcentaje_vs_sustrato_principal = 100;
+end
+
+%% === BLOQUE 2. PREPARACIÓN DE LA MEZCLA Y CÁLCULOS DE MASA ===
+% -------------------------------------------------------------------------
+% Este bloque calcula las masas de los sustratos y el inóculo, y el
+% volumen total del digestor, basándose en la relación Sustrato/Inóculo.
+% La lógica considera la opción de usar o no un co-sustrato.
+% -------------------------------------------------------------------------
+
+% --- Tiempo de Simulación ---
+tiempo_simulacion = input('Ingrese el número de días para la simulación: '); % Duración de la simulación [d]
+
+% --- Entradas del usuario para configurar la mezcla ---
+% Las entradas clave son el volumen total y la relación S/I deseada.
+V = input('Ingrese el volumen TOTAL del digestor en litros: '); % Volumen total del digestor [L]
+relacion_SI_deseada = input('Ingrese la relación Sustrato/Inóculo (VS/VS) deseada (ej. 2): '); % [Adimensional, en base a VS]
+
+% --- Cálculo de los volúmenes del inóculo y del sustrato ---
+V_sustrato = V / (1 + relacion_SI_deseada); % Volumen total del sustrato (principal + co sustrato) [L]
+V_inoculo = V - V_sustrato; % Volumen total de inóculo [L]
+
+% --- Determinación de las masas a partir de los volúmenes y la densidad ---
+% La densidad se usa para convertir el volumen en masa.
+masa_inoculo_fija_g_humedo = V_inoculo * densidad_mezcla_g_por_L;  % [g húmedo]
+masa_sustrato_total_g_humedo = V_sustrato * densidad_mezcla_g_por_L;  % [g húmedo]
+
+% --- Conversión de la masa de inóculo a sus componentes ---
+% Calculamos las masas de Sólidos Totales (TS) y Volátiles (VS) del inóculo
+% utilizando los porcentajes en base húmeda.
+VS_inoc_calc = masa_inoculo_fija_g_humedo * (inoculo.VS / 100); % [g VS húmedo]
+TS_inoc_calc = masa_inoculo_fija_g_humedo * (inoculo.TS / 100); % [g TS húmedo]
+
+% --- Determinación de las masas de los sustratos a agregar ---
+% La masa total de VS de los sustratos se calcula en función de la relación S/I.
+VS_sustrato_total_necesarios = VS_inoc_calc * relacion_SI_deseada; % [g VS húmedo]
+
+% --- Distribución del VS entre los sustratos (Principal y Co-sustrato) ---
+% Se distribuye el VS total necesario según el porcentaje de VS del sustrato
+% principal que el usuario ingresó en el Bloque 1.
+VS_sustrato_principal = VS_sustrato_total_necesarios * (porcentaje_vs_sustrato_principal / 100); % [g VS húmedo]
+VS_co_sustrato = VS_sustrato_total_necesarios - VS_sustrato_principal; % [g VS húmedo]
+
+% --- Cálculo de la masa húmeda de los sustratos a partir de su VS ---
+if sustrato_principal.VS > 0
+    masa_sustrato_principal_humedo = VS_sustrato_principal / (sustrato_principal.VS / 100); % [g húmedo]
+else
+    masa_sustrato_principal_humedo = 0; % Si no hay VS, no se agrega masa.
+end
+
+if usar_co_sustrato == 1 && co_sustrato.VS > 0
+    masa_co_sustrato_humedo = VS_co_sustrato / (co_sustrato.VS / 100); % [g húmedo]
+else
+    masa_co_sustrato_humedo = 0; % Si el usuario no eligió co-sustrato, la masa es cero.
+end
+
+% --- Resumen de resultados para el usuario ---
+fprintf('\n--- RESUMEN DE LA MEZCLA ---\n');
+fprintf('Masa de Inóculo: **%.2f g húmedo** (%.2f g VS)\n', masa_inoculo_fija_g_humedo, VS_inoc_calc);
+fprintf('Masa de %s: **%.2f g húmedo** (%.2f g VS)\n', sustrato_principal.Nombre, masa_sustrato_principal_humedo, VS_sustrato_principal);
+
+if usar_co_sustrato == 1
+    fprintf('Masa de %s: **%.2f g húmedo** (%.2f g VS)\n', co_sustrato.Nombre, masa_co_sustrato_humedo, VS_co_sustrato);
+end
+
+fprintf('Relación S/I real: **%.2f** (VS/VS)\n', (VS_sustrato_principal + VS_co_sustrato) / VS_inoc_calc);
+fprintf('Volumen total del digestor (V): **%.2f L**\n', V);
+fprintf('Volumen del Inóculo: **%.2f L**\n', V_inoculo);
+fprintf('Volumen del Sustrato: **%.2f L**\n', V_sustrato);
+
+%% === BLOQUE 3. CONDICIONES INICIALES Y CARACTERIZACIÓN DE LA MEZCLA ===
+% -------------------------------------------------------------------------
+% Este bloque define la composición inicial del reactor mediante la
+% caracterización de los sustratos y el inóculo en términos de DQO,
+% y establece el vector de condiciones iniciales (X0) para la simulación.
+% -------------------------------------------------------------------------
+
+% --- Caracterización de los sustratos por DQO ---
+% Se determina la demanda química de oxígeno (DQO) por gramo de sólidos volátiles (VS)
+% utilizando la fórmula estequiométrica a partir de la composición elemental.
+% Fórmula: DQO = 2.667*C + 8.0*H - 1*O - 1.714*N - 2*S (en g DQO/g de compuesto)
+
+% Factor DQO/gVS para el sustrato principal [gDQO/gVS]
+DQO_por_gTS_principal = 2.667*(sustrato_principal.C/100) + 8.0*(sustrato_principal.H/100) ...
+                      - 1.0*(sustrato_principal.O/100) - 1.714*(sustrato_principal.N/100) ...
+                      - 2.0*(sustrato_principal.S/100); % [gDQO/gTS]
+% Cálculo VS en base seca
+sustrato_principal.VS.seca = (sustrato_principal.VS / sustrato_principal.TS) * 100;  % [%VS en base seca]
+co_sustrato.VS.seca = (co_sustrato.VS / co_sustrato.TS) * 100;  % [%VS en base seca]
+
+% Cálculo DQO por g VS
+DQO_por_gVS_principal = DQO_por_gTS_principal / (sustrato_principal.VS.seca / 100); % [gDQO/gVS seca]
+
+
+% Factor DQO/gVS para el co-sustrato (si aplica) [gDQO/gVS]
+if usar_co_sustrato == 1
+    DQO_por_gTS_co = 2.667*(co_sustrato.C/100) + 8.0*(co_sustrato.H/100) ...
+                   - 1.0*(co_sustrato.O/100) - 1.714*(co_sustrato.N/100) ...
+                   - 2.0*(co_sustrato.S/100); % [gDQO/gTS]
+    DQO_por_gVS_co = DQO_por_gTS_co / (co_sustrato.VS.seca/100); % [gDQO/gVS]
+else
+    DQO_por_gVS_co = 0;
+end
+
+% Convertir masa VS húmeda a masa VS seca para sustratos
+masa_VS_seca_principal = (VS_sustrato_principal * 100) / sustrato_principal.VS.seca; % [gVS base seca]
+masa_VS_seca_co  = (VS_co_sustrato * 100) / co_sustrato.VS.seca; % [gVS base seca]
+
+% --- Cálculo de la DQO total de cada sustrato para la mezcla ---
+DQO_principal = masa_VS_seca_principal * DQO_por_gVS_principal; % [g DQO seca]
+DQO_co_sustrato = masa_VS_seca_co * DQO_por_gVS_co; % [g DQO seca]
+
+% --- Asignación de componentes a las variables del modelo (ADM1) ---
+% Los componentes del sustrato se distribuyen en las fracciones particuladas del modelo,
+% utilizando la DQO como base de masa.
+% - Lignina y otros componentes no degradables se asignan a Sólidos Inertes (Xi).
+% - Celulosa y Hemicelulosa se agrupan como Carbohidratos (Xch).
+% - Proteínas se asignan a la fracción de Proteínas (Xpr).
+% - La fracción restante se asigna a Lípidos (Xli).
+
+% Inicializar las concentraciones de DQO por componente en el sustrato
+DQO_Xch_sustrato = (masa_VS_seca_principal * (sustrato_principal.Celulosa + sustrato_principal.Hemicelulosa)/100 * DQO_por_gVS_principal) + ...
+                   (masa_VS_seca_co * (co_sustrato.Celulosa + co_sustrato.Hemicelulosa)/100 * DQO_por_gVS_co);  % [g DQO seca]
+
+DQO_Xpr_sustrato = (masa_VS_seca_principal * (sustrato_principal.Proteinas/100) * DQO_por_gVS_principal) + ...
+                   (masa_VS_seca_co * (co_sustrato.Proteinas/100) * DQO_por_gVS_co);  % [g DQO seca]
+
+DQO_Xi_sustrato = (masa_VS_seca_principal * (sustrato_principal.Lignina/100) * DQO_por_gVS_principal) + ...
+                  (masa_VS_seca_co * (co_sustrato.Lignina/100) * DQO_por_gVS_co);  % [g DQO seca]
+
+DQO_Xli_sustrato = (DQO_principal + DQO_co_sustrato) - (DQO_Xch_sustrato + DQO_Xpr_sustrato + DQO_Xi_sustrato);  % [g DQO seca]
+if DQO_Xli_sustrato < 0
+    DQO_Xli_sustrato = 0; % Asegurar que la DQO no sea negativa
+end
+
+% --- Cálculo de la Alcalinidad inicial de la mezcla ---
+% Se usa una media ponderada por volumen. Se asume que el sustrato no tiene alcalinidad.
+Alcalinidad_inicial = (V_inoculo * inoculo.Alcalinidad) / V; % [mol/L]
+
+% --- Definición del vector de condiciones iniciales (X0) ---
+% El vector de estado inicial consta de 19 variables.
+
+X0 = zeros(21, 1);
+% Concentración de DQO que el inóculo aporta a la mezcla final.
+DQO_inoculo_total = (inoculo.COD * V_inoculo) / V; % [g COD/L húmedo]
+
+% Concentración de TAN del inóculo en el volumen total del reactor ---
+% Concentración de TAN que el inóculo aporta a la mezcla final.
+TAN_inoculo_total = (inoculo.TAN * V_inoculo) / V; % [g N/L húmedo]
+
+% 1-3: Sustratos Particulados (Carbohidratos, Proteínas, Lípidos)
+X0(1) = (DQO_Xch_sustrato / V) + (inoculo.Xch * DQO_inoculo_total);  % [g DQO/L]
+X0(2) = (DQO_Xpr_sustrato / V) + (inoculo.Xpr * DQO_inoculo_total);  % [g DQO/L]
+X0(3) = (DQO_Xli_sustrato / V) + (inoculo.Xli * DQO_inoculo_total);  % [g DQO/L]
+
+% 4-10: Sustratos Solubles (Inicialmente pequeños)
+X0(4) = 0.001;  % Azúcares (Ssu)  [g DQO/L]
+X0(5) = 0.001;  % Aminoácidos (Saa)  [g DQO/L]
+X0(6) = 0.001;  % Ácidos grasos (Sfa)  [g DQO/L]
+X0(7) = 0.001;  % Acetato (Sac)   [g DQO/L]
+X0(8) = 0.001;  % Butirato (Sbu)  [g DQO/L]
+X0(9) = 0.001;  % Propionato (Spro)  [g DQO/L]
+X0(10) = 1e-5;  % Hidrógeno (SH2)   [mol/L]
+
+% 11-12, 15-16: Biomasas
+X0(11) = inoculo.Xac * DQO_inoculo_total; % Biomasa acetoclástica (Xac) [g DQO/L]
+X0(12) = inoculo.Xh2 * DQO_inoculo_total; % Biomasa hidrogenotrófica (Xh2) [g DQO/L]
+X0(15) = inoculo.Xbu * DQO_inoculo_total; % Biomasa butirato-degradadora (Xbu) [g DQO/L]
+X0(16) = inoculo.Xpro * DQO_inoculo_total; % Biomasa propionato-degradadora (Xpro) [g DQO/L]
+
+% 13, 14, 17: Productos y Sólidos
+X0(13) = 0; % Metano disuelto (CH4_acumulado) [mol/L]
+X0(14) = (inoculo.TAN * DQO_inoculo_total) / V; % Nitrógeno amoniacal total (TAN) [g N/L]
+X0(17) = (DQO_Xi_sustrato / V) + (inoculo.Xi * DQO_inoculo_total); % Sólidos inertes (Xi) [g DQO/L]
+
+% 18-19: Variables para el cálculo del pH dinámico
+X0(18) = 0.05; % Carbono inorgánico total (SIC) [mol/L]
+X0(19) = 0.005; % Nitrógeno inorgánico total (SIN) [mol/L]
+
+X0(20) = inoculo.Xsu * DQO_inoculo_total;   % Xsu (biomasa acidogénica)  
+X0(21) = inoculo.Xc  * DQO_inoculo_total;   % Xc inicial
+
+fprintf('\n--- CONDICIONES INICIALES DEL DIGESTOR (X0) ---\n');
+fprintf('Concentración de Carbohidratos (Xch):   %.4f g DQO/L\n', X0(1));
+fprintf('Concentración de Proteínas (Xpr):       %.4f g DQO/L\n', X0(2));
+fprintf('Concentración de Lípidos (Xli):         %.4f g DQO/L\n', X0(3));
+fprintf('Concentración de Sólidos Inertes (Xi):  %.4f g DQO/L\n', X0(17));
+fprintf('Concentración inicial de biomasa total: %.4f g DQO/L\n', X0(11)+X0(12)+X0(15)+X0(16));
+fprintf('Concentración inicial de TAN:           %.4f g N/L\n', X0(14));
+fprintf('Alcalinidad inicial de la mezcla:       %.4f mol/L\n', Alcalinidad_inicial);
+
+%% === BLOQUE 4. PARÁMETROS CINÉTICOS, ESTEQUIOMÉTRICOS Y DE EQUILIBRIO ===
+% -------------------------------------------------------------------------
+% Este bloque define todas las constantes del modelo ADM1, incluyendo
+% las tasas de reacción, coeficientes estequiométricos y los parámetros
+% de equilibrio para el cálculo del pH dinámico.
+% -------------------------------------------------------------------------
+
+fprintf('\n--- DEFINICIÓN DE PARÁMETROS DEL MODELO ---\n');
+
+% --- Lógica de Inhibición y Ponderación de Tasas de Hidrólisis ---
+% Esta sección adapta las tasas de hidrólisis de los sustratos
+% según los factores de inhibición y su contribución en la mezcla (VS).
+
+fprintf('\n--- Ajuste de Tasas de Hidrólisis ---\n');
+inhibicion_sustrato_principal = input(sprintf('Ingrese el factor de inhibición para %s (0-1): ', sustrato_principal.Nombre));
+if usar_co_sustrato == 1
+    inhibicion_co_sustrato = input(sprintf('Ingrese el factor de inhibición para %s (0-1): ', co_sustrato.Nombre));
+else
+    inhibicion_co_sustrato = 1; % Si no hay co-sustrato, el factor es neutro (1)
+end
+
+% Creación de la estructura 'p' para organizar todos los parámetros
+p = struct();
+
+% Se calcula la masa total de VS de los sustratos para la ponderación
+VS_total_sustratos = VS_sustrato_principal + VS_co_sustrato;
+if VS_total_sustratos > 0
+    % Calculamos las tasas de hidrólisis de la mezcla ponderada
+    % (esto es clave para que el modelo trabaje con la mezcla como un todo)
+    p.k_hyd_ch = (sustrato_principal.k_hyd_ch * inhibicion_sustrato_principal * VS_sustrato_principal + ...
+                  co_sustrato.k_hyd_ch * inhibicion_co_sustrato * VS_co_sustrato) / VS_total_sustratos;
+    
+    p.k_hyd_pr = (sustrato_principal.k_hyd_pr * inhibicion_sustrato_principal * VS_sustrato_principal + ...
+                  co_sustrato.k_hyd_pr * inhibicion_co_sustrato * VS_co_sustrato) / VS_total_sustratos;
+
+    p.k_hyd_li = (sustrato_principal.k_hyd_li * inhibicion_sustrato_principal * VS_sustrato_principal + ...
+                  co_sustrato.k_hyd_li * inhibicion_co_sustrato * VS_co_sustrato) / VS_total_sustratos;
+else
+    % Si no hay sustrato, las tasas de hidrólisis son cero
+    p.k_hyd_ch = 0; p.k_hyd_pr = 0; p.k_hyd_li = 0;
+end
+fprintf('Tasa de Hidrólisis de Carbohidratos (mezcla): %.4f [1/d]\n', p.k_hyd_ch);
+fprintf('Tasa de Hidrólisis de Proteínas (mezcla):     %.4f [1/d]\n', p.k_hyd_pr);
+fprintf('Tasa de Hidrólisis de Lípidos (mezcla):       %.4f [1/d]\n', p.k_hyd_li);
+
+% Tasas de crecimiento y decaimiento de biomasa
+% --- Tasas de crecimiento máximo para todas las biomasas ---
+p.mu_max_su = 0.5;    % [1/d] Tasa de crecimiento máxima de biomasa acidogénica (azúcares)
+p.mu_max_ac = 0.5;  % [1/d] Tasa de crecimiento máxima de biomasa acetoclástica
+p.mu_max_h2 = 0.8;  % [1/d] Tasa de crecimiento máxima de biomasa hidrogenotrófica
+p.mu_max_bu = 0.4;  % [1/d] Tasa de crecimiento máxima de biomasa butirato-degradadora
+p.mu_max_pro = 0.3;  % [1/d] Tasa de crecimiento máxima de biomasa propionato-degradadora
+p.mu_max_fa = 0.4;      % [1/d] Tasa máxima para degradación de ácidos grasos
+p.mu_max_aa = 0.4;      % [1/d] Tasa máxima para degradación de aminoácidos
+% --- Constantes de saturación (Monod) ---
+p.K_s_su = 0.5;       % [gDQO/L] Constante de saturación para azúcares solubles
+p.K_s_ac = 0.2;     % [gDQO/L] Para biomasa acetoclástica
+p.K_s_h2 = 1e-5;    % [gDQO/L] Para biomasa hidrogenotrófica
+p.K_s_bu = 0.1;     % [gDQO/L] Para biomasa butirato-degradadora
+p.K_s_pro = 0.1;    % [gDQO/L] Para biomasa propionato-degradadora
+p.K_s_fa = 0.3;         % [gDQO/L] Constante de saturación para ácidos grasos
+p.K_s_aa = 0.2;         % [gDQO/L] Constante de saturación para aminoácidos
+% --- Coeficientes de rendimiento ---
+p.Y_ac = 0.05;      % [Adimensional] Para biomasa acetoclástica
+p.Y_h2 = 0.08;      % [Adimensional] Para biomasa hidrogenotrófica
+p.Y_bu = 0.06;      % [Adimensional] Para biomasa butirato-degradadora  
+p.Y_pro = 0.05;     % [Adimensional] Para biomasa propionato-degradadora
+p.Y_su = 0.1;       % Rendimiento acidogénesis (azúcares)
+p.Y_aa = 0.1;       % Rendimiento acidogénesis (aminoácidos)
+p.Y_fa = 0.05;      % Rendimiento acetogénesis (ác. grasos)
+% --- Tasas cinéticas adicionales ---
+p.k_acidogenesis = 0.5;   % [1/d] Tasa de acidogénesis
+p.k_acetogenesis = 0.4;   % [1/d] Tasa de acetogénesis
+p.k_dec = 0.02;     % [1/d] Tasa de decaimiento de la biomasa
+p.k_lysis = 0.1;    % [1/d] Tasa de lisis de la biomasa
+
+% --- Coeficientes Estequiométricos (Batstone et al., 2002) ---
+p.f_su_ch = 0.2;  % Fracción de DQO de Carbohidratos a Azúcares Solubles
+p.f_aa_pr = 0.3;  % Fracción de DQO de Proteínas a Aminoácidos
+p.f_fa_li = 0.5;  % Fracción de DQO de Lípidos a Ácidos Grasos
+p.f_ac_su = 0.2;  % Fracción de Azúcares a Acetato
+p.f_pro_su = 0.2; % Fracción de Azúcares a Propionato
+p.f_bu_su = 0.2;  % Fracción de Azúcares a Butirato
+p.f_h2_su = 0.2;  % Fracción de Azúcares a Hidrógeno
+p.f_ac_aa = 0.2;  % Fracción de Aminoácidos a Acetato
+p.f_pro_aa = 0.2; % Fracción de Aminoácidos a Propionato
+p.f_bu_aa = 0.2;  % Fracción de Aminoácidos a Butirato
+p.f_h2_aa = 0.2;  % Fracción de Aminoácidos a Hidrógeno
+p.f_ac_fa = 0.5;  % Fracción de Ácidos Grasos a Acetato
+p.f_h2_fa = 0.5;  % Fracción de Ácidos Grasos a Hidrógeno
+p.f_ac_bu = 0.5;  % Fracción de Butirato a Acetato
+p.f_h2_bu = 0.5;  % Fracción de Butirato a Hidrógeno
+p.f_ac_pro = 0.5; % Fracción de Propionato a Acetato
+p.f_h2_pro = 0.5; % Fracción de Propionato a Hidrógeno
+p.f_ac_fa = 0.5;        % Fracción que se convierte a acetato
+p.f_h2_fa = 0.5;        % Fracción que se convierte a hidrógeno
+p.f_ac_aa = 0.2;  % Fracción de Aminoácidos a Acetato
+p.f_pro_aa = 0.2; % Fracción de Aminoácidos a Propionato
+p.f_bu_aa = 0.2;  % Fracción de Aminoácidos a Butirato
+p.f_h2_aa = 0.2;  % Fracción de Aminoácidos a Hidrógeno
+p.f_ac_ac = 0.3;   % Fracción de Xac que se convierte en acetato (Sac) durante lisis
+p.f_pro_ac = 0.1;  % Fracción de Xac que se convierte en propionato (Spro)
+p.f_bu_ac = 0.1;   % Fracción de Xac que se convierte en butirato (Sbu)
+p.f_h2_ac = 0.1;   % Fracción de Xac que se convierte en hidrógeno (SH2)
+
+% Coeficientes de partición para lisis (deben sumar ~1 para cada biomasa)
+p.f_su_ac = 0.2;    % Fracción de Xac -> Ssu
+p.f_su_h2 = 0.2;    % Fracción de Xh2 -> Ssu
+p.f_su_bu = 0.2;    % Fracción de Xbu -> Ssu  
+p.f_su_pro = 0.2;   % Fracción de Xpro -> Ssu
+p.f_aa_ac = 0.2;    % Fracción de Xac -> Saa
+p.f_aa_h2 = 0.2;    % Fracción de Xh2 -> Saa
+p.f_aa_bu = 0.2;    % Fracción de Xbu -> Saa
+p.f_aa_pro = 0.2;   % Fracción de Xpro -> Saa
+p.f_fa_ac = 0.3;    % Fracción de Xac -> Sfa
+p.f_fa_h2 = 0.3;    % Fracción de Xh2 -> Sfa
+p.f_fa_bu = 0.2;    % Fracción de Xbu -> Sfa
+p.f_fa_pro = 0.2;   % Fracción de Xpro -> Sfa
+p.f_ac_ac = 0.15;    % Fracción de Xac -> Sac
+p.f_ac_h2 = 0.15;    % Fracción de Xh2 -> Sac
+p.f_ac_bu = 0.10;    % Fracción de Xbu -> Sac
+p.f_ac_pro = 0.10;   % Fracción de Xpro -> Sac
+p.f_bu_h2 = 0.1;    % Fracción de Xh2 que se convierte a butirato (Sbu)
+p.f_pro_h2 = 0.1;   % Fracción de Xh2 -> Spro (propionato)
+p.f_h2_h2 = 0.1;    % Fracción de Xh2 -> SH2 (hidrógeno)
+p.f_pro_bu = 0.1;   % Fracción de Xbu -> Spro (propionato)
+p.f_h2_bu = 0.1;    % Fracción de Xbu -> SH2 (hidrógeno)
+p.f_bu_bu = 0.1;    % Fracción de Xbu que se convierte a butirato (Sbu) durante la lisis
+p.f_pro_bu = 0.1;    % Fracción de Xbu que se convierte a propionato (Spro) durante la lisis 
+p.f_bu_pro = 0.1;    % Fracción de Xpro que se convierte a butirato (Sbu) durante la lisis
+p.f_h2_pro = 0.1;    % Fracción de Xpro -> SH2 (hidrógeno)
+p.f_pro_pro = 0.1;    % Fracción de Xpro que se convierte a propionato (Spro)
+
+% --- Parámetros de Acidez y Constantes de Equilibrio (pKa) ---
+p.K_w = 1e-14;           % Producto iónico del agua
+p.K_a_ac = 10^(-4.76);   % Constante de disociación para el ácido acético (HAc)
+p.K_a_co2 = 10^(-6.35); % Constante de disociación para el ácido carbónico (H2CO3)
+p.K_a_nh3 = 10^(-9.25); % Constante de disociación para el amonio (NH4+)
+p.K_a_pro = 10^(-4.87); % Constante de disociación para el ácido propiónico (HPro)
+p.K_a_bu = 10^(-4.82);  % Constante de disociación para el ácido butírico (HBu)
+p.k_L_a_NH3 = 1.0; % Coeficiente de transferencia de masa para NH3 [1/d]
+
+% --- Parámetros de Disolución Gaseosa ---
+p.K_H_CH4 = 0.0014;     % Constante de Henry para el metano [mol/L*atm]
+p.K_H_CO2 = 0.035;      % Constante de Henry para el CO2 [mol/L*atm]
+p.k_L_a_CH4 = 0.5;      % Coeficiente de transferencia de masa para CH4 [1/d]
+p.k_L_a_CO2 = 1.0;      % Coeficiente de transferencia de masa para CO2 [1/d]
+p.k_L_a_H2 = 50.0;      % Coeficiente de transferencia de masa para H2 [1/d]
+
+% Parámetros de TAN
+p.f_N_pr = 0.1;    % Fracción de nitrógeno de proteínas
+p.f_N_ac = 0.1;    % Fracción de nitrógeno de biomasa acetoclástica
+p.f_N_h2 = 0.1;    % Fracción de nitrógeno de biomasa hidrogenotrófica
+p.f_N_bu = 0.1;    % Fracción de nitrógeno de biomasa butirato-degradadora
+p.f_N_pro = 0.1;   % Fracción de nitrógeno de biomasa propionato-degradadora
+
+% --- Factores de Conversión de Carbono (g C/gDQO) ---
+p.C_S_su = 0.3;    % Fracción de C en azúcares que se convierte a CO2
+p.C_S_aa = 0.25;   % Fracción de C en aminoácidos que se convierte a CO2 
+p.C_S_fa = 0.35;   % Fracción de C en ácidos grasos que se convierte a CO2
+p.C_S_bu = 0.3;    % Fracción de C en butirato que se convierte a CO2
+p.C_S_pro = 0.25;  % Fracción de C en propionato que se convierte a CO2
+
+% --- Factores de Conversión de Carbono para Biomasa (g C/gDQO) ---  
+p.C_X_ac = 0.05;   % Fracción de C consumida por Xac
+p.C_X_h2 = 0.06;   % Fracción de C consumida por Xh2
+p.C_X_bu = 0.04;   % Fracción de C consumida por Xbu  
+p.C_X_pro = 0.04;  % Fracción de C consumida por Xpro
+
+% --- Constantes de Equilibrio ---
+p.K_H_NH3 = 0.001;  % Constante de equilibrio para la solubilidad de NH3 (g NH3/L)
+
+% Factores de conversión para Carbono/Nitrógeno:
+p.C_N_CH4 = 0.25;     % Relación C:N en metanogénesis hidrogenotrófica
+p.C_S_su = 0.3;       % Fracción de C en azúcares que va a CO₂
+p.C_X_ac = 0.08;      % Fracción de C consumida por Xac
+p.P_gas_CO2 = 0.03;   % Presión parcial de CO₂ en fase gaseosa [atm]
+p.P_gas_NH3 = 0.01;   % Presión parcial de NH₃ en fase gaseosa [atm]
+
+% --- Otros Parámetros ---
+p.T = 35;              % Temperatura de operación del digestor [°C]
+p.R = 0.08205;         % Constante universal de los gases [L*atm/(mol*K)]
+p.P = 1.0;             % Presión del digestor [atm]
+
+%% === BLOQUE 5. EJECUCIÓN DE LA SIMULACIÓN DEL REACTOR BATCH ===
+% -------------------------------------------------------------------------
+% Este bloque utiliza un solucionador de ecuaciones diferenciales (ODE)
+% para integrar el sistema de ecuaciones del modelo ADM1 a lo largo del
+% tiempo, a partir de las condiciones iniciales (X0) y los parámetros
+% definidos en los bloques anteriores.
+% -------------------------------------------------------------------------
+
+fprintf('\n--- INICIANDO LA SIMULACIÓN ---\n');
+% --- Parámetros de la simulación ---
+t_span = [0, tiempo_simulacion]; % Intervalo de tiempo de la simulación en días
+% Opciones para el solver. Estos valores son estándar para una buena precisión.
+opciones = odeset('RelTol', 1e-4, 'AbsTol', 1e-6);
+
+% --- Ejecución del modelo ---
+fprintf('\n--- INICIANDO SIMULACIÓN ---\n');
+fprintf('Resolviendo las ecuaciones diferenciales del modelo ADM1...\n');
+
+% La función 'adm1xp_batch' debe contener el sistema de 19 ecuaciones
+% diferenciales del modelo. La llamada a ode45 le pasa el tiempo, el
+% vector de estado (X), la estructura de parámetros 'p', el volumen 'V',
+% el intervalo de tiempo y las condiciones iniciales (X0).
+
+[t, X_sol] = ode45(@(t, X) adm1xp_batch(t, X, p, V), t_span, X0, opciones);
+
+fprintf('Simulación completada.\n');
+
+% --- Visualización de resultados ---
+% Se generan figuras para graficar los resultados clave de la simulación.
+fprintf('\n--- GENERANDO GRÁFICOS DE RESULTADOS ---\n');
+
+% Gráfico 1: Producción de Metano acumulado y pH
+figure(1);
+subplot(2, 1, 1);
+plot(t, X_sol(:, 13), 'LineWidth', 2);
+title('Producción acumulada de metano (CH_4)');
+xlabel('Tiempo (días)');
+ylabel('CH_4 acumulado (g DQO/L)');
+grid on;
+
+subplot(2, 1, 2);
+% Cálculo del pH usando la Alcalinidad inicial y las constantes de p
+% Esto es una aproximación, el cálculo de pH en el ADM1 es más complejo.
+Alcalinidad_inicial = (V_inoculo * inoculo.Alcalinidad) / V; % La recuperamos del Bloque 3
+pH_calc = pH_calculo_ADM1(X_sol(:,18), X_sol(:,19), p.K_a_co2, p.K_a_nh3, Alcalinidad_inicial);
+plot(t, pH_calc, 'LineWidth', 2);
+title('Evolución del pH');
+xlabel('Tiempo (días)');
+ylabel('pH');
+grid on;
+
+% Gráfico 2: Concentraciones de sustratos particulados
+figure(2);
+plot(t, X_sol(:, 1), 'r', 'LineWidth', 2); hold on;
+plot(t, X_sol(:, 2), 'b', 'LineWidth', 2);
+plot(t, X_sol(:, 3), 'g', 'LineWidth', 2);
+plot(t, X_sol(:, 17), 'k', 'LineWidth', 2);
+title('Concentración de sustratos particulados');
+xlabel('Tiempo (días)');
+ylabel('Concentración (g DQO/L)');
+legend('Carbohidratos (Xch)', 'Proteínas (Xpr)', 'Lípidos (Xli)', 'Inertes (Xi)');
+grid on;
+
+% Gráfico 3: Concentraciones de biomasa
+figure(3);
+plot(t, X_sol(:, 11), 'r', 'LineWidth', 2); hold on;
+plot(t, X_sol(:, 12), 'b', 'LineWidth', 2);
+plot(t, X_sol(:, 15), 'g', 'LineWidth', 2);
+plot(t, X_sol(:, 16), 'm', 'LineWidth', 2);
+title('Concentración de Biomasas');
+xlabel('Tiempo (días)');
+ylabel('Concentración (g DQO/L)');
+legend('Acetoclástica (Xac)', 'Hidrogenotrófica (Xh2)', 'Butirato (Xbu)', 'Propionato (Xpro)');
+grid on;
+
+% Gráfico 4: Ácidos Grasos Volátiles (AGV)
+figure(4);
+set(gcf, 'color', 'w');
+plot(t, X_sol(:,7), 'r-', 'LineWidth', 2);  % Acetato
+hold on;
+plot(t, X_sol(:,8), 'b--', 'LineWidth', 2); % Propionato
+plot(t, X_sol(:,9), 'g-.', 'LineWidth', 2); % Butirato
+hold off;
+title('Evolución de los Ácidos Grasos Volátiles', 'FontSize', 14, 'FontWeight', 'bold');
+xlabel('Tiempo (d)', 'FontSize', 12);
+ylabel('Concentración de AGV (g DQO/L)', 'FontSize', 12);
+legend('Acetato (S_{ac})', 'Propionato (S_{pro})', 'Butirato (S_{but})', 'Location', 'Best');
+grid on;
+box on;
+
+fprintf('\n✅ Producción total de metano: %.2f L CH₄\n', V_ch4(end));
+
+%% === BLOQUE 6. FUNCIÓN DE ECUACIONES DIFERENCIALES DEL MODELO ADM1XP ===
+% -------------------------------------------------------------------------
+% Este bloque contiene el sistema completo de 19 ecuaciones diferenciales
+% del modelo ADM1 simplificado para un reactor por lotes.
+% Los parámetros y las condiciones iniciales se cargan de los bloques
+% anteriores a través de la estructura 'p' y el volumen 'V'.
+% -------------------------------------------------------------------------
+
+function dX = adm1xp_batch(t, X, p, V)
+
+% -------------------------------------------------------------------------
+%  VARIABLES DE ESTADO (X) Y PARÁMETROS CINÉTICOS (rho)
+% -------------------------------------------------------------------------
+
+% Extraer las 21 variables de estado del vector X
+Xch = X(1);    % Sustratos particulados: Carbohidratos (g DQO/L)
+Xpr = X(2);    % Sustratos particulados: Proteínas (g DQO/L)
+Xli = X(3);    % Sustratos particulados: Lípidos (g DQO/L)
+Ssu = X(4);    % Sustratos solubles: Azúcares (g DQO/L)
+Saa = X(5);    % Sustratos solubles: Aminoácidos (g DQO/L)
+Sfa = X(6);    % Sustratos solubles: Ácidos grasos (g DQO/L)
+Sac = X(7);    % Sustratos solubles: Acetato (g DQO/L)
+Sbu = X(8);    % Sustratos solubles: Butirato (g DQO/L)
+Spro = X(9);   % Sustratos solubles: Propionato (g DQO/L)
+SH2 = X(10);   % Sustratos solubles: Hidrógeno (g DQO/L)
+Xac = X(11);   % Biomasa metanogénica: Acetoclástica (g DQO/L)
+Xh2 = X(12);   % Biomasa metanogénica: Hidrogenotrófica (g DQO/L)
+CH4_acumulado = X(13); % Producto final: Metano acumulado (g DQO/L)
+TAN = X(14);   % Iones: Nitrógeno amoniacal total (g N/L)
+Xbu = X(15);   % Biomasa: Butirato-degradadora (g DQO/L)
+Xpro = X(16);  % Biomasa: Propionato-degradadora (g DQO/L)
+Xi = X(17);    % Sustratos particulados: Sólidos inertes (g DQO/L)
+SIC  = X(18);   % Iones: Carbono inorgánico total (mol/L)
+SIN  = X(19);   % Iones: Nitrógeno inorgánico total (mol/L)
+Xsu_bio = X(20); % Biomasa acidogénica (Xsu) (g DQO/L)
+Xc      = X(21); % Particulado compuesto (Xc) (g DQO/L)
+
+% TABLA A4: Hidrólisis (primer orden en particulados). 
+% Definir las tasas cinéticas (rho)
+rho_hyd_ch = p.k_hyd_ch * Xch;   % Xch -> Ssu
+rho_hyd_pr = p.k_hyd_pr * Xpr;   % Xpr -> Saa
+rho_hyd_li = p.k_hyd_li * Xli;   % Xli -> Sfa
+
+% TABLA A3: Uptakes / conversiones (Monod) 
+% Nota: usamos Xsu_bio para azúcares y aminoácidos (simplificación sin Xaa)
+rho_acidogenesis_su  = p.mu_max_su  * (Ssu /(p.K_s_su  + Ssu )) * Xsu_bio;  % Tasa de acidogénesis de azúcares % Ssu ->
+rho_acidogenesis_aa  = p.mu_max_aa  * (Saa /(p.K_s_aa  + Saa )) * Xsu_bio;  % Tasa de acidogénesis de aminoácidos % Saa ->
+
+% Acetogénesis (simplificación: LCFA con Xh2 como proxy)
+rho_acetogenesis_fa  = p.mu_max_fa  * (Sfa /(p.K_s_fa  + Sfa )) * Xh2;      % Sfa ->
+rho_acetogenesis_bu  = p.mu_max_bu  * (Sbu /(p.K_s_bu  + Sbu )) * Xbu;      % Sbu ->
+rho_acetogenesis_pro = p.mu_max_pro * (Spro/(p.K_s_pro + Spro)) * Xpro;     % Spro ->
+
+% Metanogénesis
+rho_metanogenesis_ac = p.mu_max_ac  * (Sac /(p.K_s_ac  + Sac )) * Xac;      % Sac -> CH4
+rho_metanogenesis_h2 = p.mu_max_h2  * (SH2 /(p.K_s_h2  + SH2 )) * Xh2;      % H2  -> CH4
+
+% A4: Disintegration (Xc -> Xch/Xpr/Xli/Xi)
+rho_dis = p.k_dis * Xc;
+
+% --- CRECIMIENTOS -----------------------------------
+rho_crecimiento_su    = p.Y_su  * rho_acidogenesis_su;   % crecimiento Xsu por Ssu
+rho_crecimiento_su_aa = p.Y_aa  * rho_acidogenesis_aa;   % crecimiento Xsu por Saa (simplificación)
+
+rho_crecimiento_ac  = p.Y_ac  * rho_metanogenesis_ac;    % Xac
+rho_crecimiento_h2  = p.Y_h2  * rho_metanogenesis_h2;    % Xh2
+rho_crecimiento_bu  = p.Y_bu  * rho_acetogenesis_bu;     % Xbu
+rho_crecimiento_pro = p.Y_pro * rho_acetogenesis_pro;    % Xpro
+
+% Lisis (para enviar a Xc en dX(21))
+rho_lysis_ac  = p.k_lysis * Xac;
+rho_lysis_h2  = p.k_lysis * Xh2;
+rho_lysis_bu  = p.k_lysis * Xbu;
+rho_lysis_pro = p.k_lysis * Xpro;
+rho_lysis_su  = p.k_lysis * Xsu_bio;
+
+% -------------------------------------------------------------------------
+%  ECUACIONES DIFERENCIALES (dX/dt)
+% -------------------------------------------------------------------------
+dX = zeros(21, 1);
+
+% 1) dXch/dt — Carbohidratos particulados (Xch)
+% + desintegration desde Xc  − hidrólisis a Ssu
+dX(1) = + p.f_ch_xc * rho_dis ...   % + por desintegración de Xc → Xch (A4, j=1)
+        - rho_hyd_ch;               % − por hidrólisis de Xch → Ssu    (A4, j=2)
+
+% 2) dXpr/dt — Proteínas particuladas (Xpr)
+% + desintegracion desde Xc  − hidrólisis a Saa
+dX(2) = + p.f_pr_xc * rho_dis ...   % + por desintegración de Xc → Xpr (A4, j=1)
+        - rho_hyd_pr;               % − por hidrólisis de Xpr → Saa    (A4, j=3)
+
+% 3) dXli/dt — Lípidos particulados (Xli)
+% + desintegracion desde Xc  − hidrólisis a Sfa
+dX(3) = + p.f_li_xc * rho_dis ...   % + por desintegración de Xc → Xli (A4, j=1)
+        - rho_hyd_li;               % − por hidrólisis de Xli → Sfa    (A4, j=4)
+
+% 4) dSsu/dt — Azúcares solubles (Ssu)
+% - A4 (j=2) Hidrólisis de carbohidratos:    Xch → Ssu     ⇒ ν_Ssu = +1
+% - A3 (j=5) Uptake de azúcares por Xsu:     Ssu → productos ⇒ ν_Ssu = −1
+% - La lisis/decaimiento va a Xc y de ahí (disintegration) a Xch/Xpr/Xli.
+dX(4) = (p.f_su_ch * rho_hyd_ch) ...   % Producción por hidrólisis de Xch (en base ADM1 f_su_ch = 1)
+        - rho_acidogenesis_su;         % Consumo por "uptake of sugars"
+
+% 5) dSaa/dt — Aminoácidos solubles (Saa)
+% + hidrólisis de proteínas (Xpr)  − consumo de aminoácidos por Xsu (biomasa acidogénica)
+dX(5) = p.f_aa_pr * rho_hyd_pr + ...  % Producción por hidrólisis de proteínas (Xpr → Saa)
+        (p.f_aa_ac * p.k_lysis * Xac) + ... % Producción por lisis de biomasa acetoclástica (Xac → Saa)
+        (p.f_aa_h2 * p.k_lysis * Xh2) + ... % Producción por lisis de biomasa hidrogenotrófica (Xh2 → Saa)
+        (p.f_aa_bu * p.k_lysis * Xbu) + ... % Producción por lisis de biomasa butirato-degradadora (Xbu → Saa)
+        (p.f_aa_pro * p.k_lysis * Xpro) - ... % Producción por lisis de biomasa propionato-degradadora (Xpro → Saa)
+        (1/p.Y_aa) * rho_acidogenesis_aa; % Consumo por biomasa acidogénica (Xsu)
+
+% 6) dSfa/dt — Ácidos grasos de cadena larga (Sfa)
+% + hidrólisis de lípidos (Xli)  − acetogénesis de ácidos grasos por Xh2 (biomasa acetogénica)
+dX(6) = p.f_fa_li * rho_hyd_li + ...  % Producción por hidrólisis de lípidos (Xli → Sfa)
+        (p.f_fa_ac * p.k_lysis * Xac) + ... % Producción por lisis de biomasa acetoclástica (Xac → Sfa)
+        (p.f_fa_h2 * p.k_lysis * Xh2) + ... % Producción por lisis de biomasa hidrogenotrófica (Xh2 → Sfa)
+        (p.f_fa_bu * p.k_lysis * Xbu) + ... % Producción por lisis de biomasa butirato-degradadora (Xbu → Sfa)
+        (p.f_fa_pro * p.k_lysis * Xpro) - ... % Producción por lisis de biomasa propionato-degradadora (Xpro → Sfa)
+        (1/p.Y_fa) * rho_acetogenesis_fa; % Consumo por biomasa acetogénica (Xh2 y Xbu)
+
+% 7) dSac/dt — Acetato soluble (Sac)
+% Producción por acidogénesis de azúcares y aminoácidos
+% Producción por acetogénesis de ácidos grasos, butirato y propionato
+% Producción por lisis de biomasa
+% Consumo por la biomasa metanogénica acetoclástica
+dX(7) = p.f_ac_su * rho_acidogenesis_su + ...   % Producción por azúcares (Ssu → Sac)
+        p.f_ac_aa * rho_acidogenesis_aa + ...   % Producción por aminoácidos (Saa → Sac)
+        p.f_ac_fa * rho_acetogenesis_fa + ...   % Producción por ácidos grasos de cadena larga (Sfa → Sac)
+        p.f_ac_bu * rho_acetogenesis_bu + ...   % Producción por butirato (Sbu → Sac)
+        p.f_ac_pro * rho_acetogenesis_pro + ... % Producción por propionato (Spro → Sac)
+        (p.f_ac_ac * p.k_lysis * Xac) + ...     % Producción por lisis de biomasa acetoclástica (Xac → Sac)
+        (p.f_ac_h2 * p.k_lysis * Xh2) + ...     % Producción por lisis de biomasa hidrogenotrófica (Xh2 → Sac)
+        (p.f_ac_bu * p.k_lysis * Xbu) + ...     % Producción por lisis de biomasa butirato-degradadora (Xbu → Sac)
+        (p.f_ac_pro * p.k_lysis * Xpro) - ...   % Producción por lisis de biomasa propionato-degradadora (Xpro → Sac)
+        (1/p.Y_ac) * rho_metanogenesis_ac;      % Consumo por la biomasa metanogénica acetoclástica (Xac → CH4)
+
+% 8) dSbu/dt — Butirato soluble (Sbu)
+% + acidogénesis de azúcares y aminoácidos  − acetogénesis de butirato
+% + lisis de biomasa (Xac, Xh2, Xbu, Xpro)
+dX(8) = p.f_bu_su * rho_acidogenesis_su + ...   % Producción por azúcares (Ssu → Sbu)
+        p.f_bu_aa * rho_acidogenesis_aa + ...   % Producción por aminoácidos (Saa → Sbu)
+        (p.f_bu_ac * p.k_lysis * Xac) + ...     % Producción por lisis de biomasa acetoclástica (Xac → Sbu)
+        (p.f_bu_h2 * p.k_lysis * Xh2) + ...     % Producción por lisis de biomasa hidrogenotrófica (Xh2 → Sbu)
+        (p.f_bu_bu * p.k_lysis * Xbu) + ...     % Producción por lisis de biomasa butirato-degradadora (Xbu → Sbu)
+        (p.f_bu_pro * p.k_lysis * Xpro) - ...   % Producción por lisis de biomasa propionato-degradadora (Xpro → Sbu)
+        (1/p.Y_bu) * rho_acetogenesis_bu;       % Consumo por biomasa acetogénica butirato-degradadora (Xbu)
+
+% 9) dSpro/dt — Propionato soluble (Spro)
+% + acidogénesis de azúcares y aminoácidos  − acetogénesis de propionato
+% + lisis de biomasa (Xac, Xh2, Xbu, Xpro)
+dX(9) = p.f_pro_su * rho_acidogenesis_su + ...   % Producción por azúcares (Ssu → Spro)
+        p.f_pro_aa * rho_acidogenesis_aa + ...   % Producción por aminoácidos (Saa → Spro)
+        (p.f_pro_ac * p.k_lysis * Xac) + ...     % Producción por lisis de biomasa acetoclástica (Xac → Spro)
+        (p.f_pro_h2 * p.k_lysis * Xh2) + ...     % Producción por lisis de biomasa hidrogenotrófica (Xh2 → Spro)
+        (p.f_pro_bu * p.k_lysis * Xbu) + ...     % Producción por lisis de biomasa butirato-degradadora (Xbu → Spro)
+        (p.f_pro_pro * p.k_lysis * Xpro) - ...   % Producción por lisis de biomasa propionato-degradadora (Xpro → Spro)
+        (1/p.Y_pro) * rho_acetogenesis_pro;       % Consumo por biomasa acetogénica propionato-degradadora (Xpro)
+
+% 10) dSH2/dt — Hidrógeno soluble (SH2)
+% + acidogénesis de azúcares, aminoácidos, butirato y propionato
+% - metanogénesis hidrogenotrófica (Xh2)
+% - pérdida por transferencia a la fase gaseosa
+dX(10) = p.f_h2_su * rho_acidogenesis_su + ...   % Producción por azúcares (Ssu → SH2)
+         p.f_h2_aa * rho_acidogenesis_aa + ...   % Producción por aminoácidos (Saa → SH2)
+         p.f_h2_bu * rho_acetogenesis_bu + ...   % Producción por butirato (Sfa → SH2)
+         p.f_h2_pro * rho_acetogenesis_pro - ... % Producción por propionato (Spro → SH2)
+         (1/p.Y_h2) * rho_metanogenesis_h2 - ... % Consumo por biomasa metanogénica hidrogenotrófica (Xh2 → CH4)
+         (p.k_L_a_H2 * (SH2 - 0)); % Pérdida por transferencia a la fase gaseosa
+
+% 11) dXac/dt — Biomasa acetoclástica (Xac)
+% Crecimiento por consumo de acetato (Sac → Xac)
+% Pérdida por decaimiento (decay) y lisis (lysis)
+dX(11) = (rho_crecimiento_ac) - (p.k_dec * Xac) - (p.k_lysis * Xac);
+
+% 12) dXh2/dt — Biomasa hidrogenotrófica (Xh2)
+% Crecimiento por consumo de hidrógeno (SH2 → Xh2)
+% Pérdida por decaimiento (decay) y lisis (lysis)
+dX(12) = (rho_crecimiento_h2) - (p.k_dec * Xh2) - (p.k_lysis * Xh2);
+
+% 13) dCH4_acumulado/dt — Acumulación de metano (CH4)
+% Producción por biomasa acetoclástica (acetato → CH4)
+% Producción por biomasa hidrogenotrófica (H2 → CH4)
+dX(13) = (1 - p.Y_ac) * rho_metanogenesis_ac + ... % Producción por acetato (Xac → CH4)
+         (1 - p.Y_h2) * rho_metanogenesis_h2;    % Producción por hidrógeno (Xh2 → CH4)
+
+% 14) dTAN/dt — Nitrógeno amoniacal total (TAN)
+% Producción por hidrólisis de proteínas (Xpr → TAN)
+% Producción por lisis de biomasa (Xac, Xh2, Xbu, Xpro → TAN)
+% Consumo por crecimiento de biomasa (Xac, Xh2, Xbu, Xpro)
+dX(14) = p.f_N_pr * rho_hyd_pr + ...             % Producción de TAN por hidrólisis de proteínas (Xpr → TAN)
+         p.f_N_ac * (p.k_lysis * Xac) + ...      % Producción de TAN por lisis de biomasa acetoclástica (Xac → TAN)
+         p.f_N_h2 * (p.k_lysis * Xh2) + ...      % Producción de TAN por lisis de biomasa hidrogenotrófica (Xh2 → TAN)
+         p.f_N_bu * (p.k_lysis * Xbu) + ...      % Producción de TAN por lisis de biomasa butirato-degradadora (Xbu → TAN)
+         p.f_N_pro * (p.k_lysis * Xpro) - ...    % Producción de TAN por lisis de biomasa propionato-degradadora (Xpro → TAN)
+         p.f_N_ac * rho_crecimiento_ac - ...     % Consumo de TAN por crecimiento de biomasa acetoclástica (Xac)
+         p.f_N_h2 * rho_crecimiento_h2 - ...     % Consumo de TAN por crecimiento de biomasa hidrogenotrófica (Xh2)
+         p.f_N_bu * rho_crecimiento_bu - ...     % Consumo de TAN por crecimiento de biomasa butirato-degradadora (Xbu)
+         p.f_N_pro * rho_crecimiento_pro;        % Consumo de TAN por crecimiento de biomasa propionato-degradadora (Xpro)
+
+% 15) dXbu/dt — Biomasa de butirato-degradadora (Xbu)
+% Crecimiento por consumo de butirato (Sbu → Xbu)
+% Pérdida por decaimiento (decay) y lisis (lysis)
+dX(15) = (p.Y_bu * rho_acetogenesis_bu) - (p.k_dec * Xbu) - (p.k_lysis * Xbu);
+
+% 16) dXpro/dt — Biomasa propionato-degradadora (Xpro)
+% Crecimiento por consumo de propionato (Spro → Xpro)
+% Pérdida por decaimiento (decay) y lisis (lysis)
+dX(16) = (p.Y_pro * rho_acetogenesis_pro) - (p.k_dec * Xpro) - (p.k_lysis * Xpro);
+
+% 17) dXi/dt — Sólidos inertes (Xi)
+% La concentración de inertes aumenta por la lisis de biomasas (Xac, Xh2, Xbu, Xpro)
+dX(17) = p.k_lysis * Xac + ...
+         p.k_lysis * Xh2 + ...
+         p.k_lysis * Xbu + ...
+         p.k_lysis * Xpro;
+
+% 18) dSIC/dt — Carbono Inorgánico Total (SIC)
+% Producción de CO2 por metanogénesis hidrogenotrófica, acidogénesis, acetogénesis
+% Consumo de CO2 por el crecimiento de biomasas y transferencia de CO2 a la fase gaseosa
+dX(18) = p.C_N_CH4 * rho_metanogenesis_h2 + ...   % Producción de CO2 por metanogénesis hidrogenotrófica
+         p.C_S_su * rho_acidogenesis_su + ...     % Producción de CO2 por acidogénesis de azúcares
+         p.C_S_aa * rho_acidogenesis_aa + ...     % Producción de CO2 por acidogénesis de aminoácidos
+         p.C_S_fa * rho_acetogenesis_fa + ...     % Producción de CO2 por acetogénesis de ácidos grasos
+         p.C_S_bu * rho_acetogenesis_bu + ...     % Producción de CO2 por acetogénesis de butirato
+         p.C_S_pro * rho_acetogenesis_pro - ...  % Producción de CO2 por acetogénesis de propionato
+         p.C_X_ac * rho_crecimiento_ac - ...     % Consumo de CO2 por crecimiento de biomasa acetoclástica
+         p.C_X_h2 * rho_crecimiento_h2 - ...     % Consumo de CO2 por crecimiento de biomasa hidrogenotrófica
+         p.C_X_bu * rho_crecimiento_bu - ...     % Consumo de CO2 por crecimiento de biomasa butirato-degradadora
+         p.C_X_pro * rho_crecimiento_pro - ...   % Consumo de CO2 por crecimiento de biomasa propionato-degradadora
+         (p.k_L_a_CO2 * (SIC - p.P_gas_CO2 / p.K_H_CO2)); % Transferencia de CO2 a la fase gaseosa
+
+% 19) dSIN/dt — Nitrógeno inorgánico total (SIN)
+% Producción de SIN por hidrólisis de proteínas y lisis de biomasa
+% Consumo de SIN por el crecimiento de biomasas (Xac, Xh2, Xbu, Xpro)
+% Transferencia de amoníaco (NH3) a la fase gaseosa
+dX(19) = p.f_N_pr * rho_hyd_pr + ...             % Producción de SIN por hidrólisis de proteínas (Xpr → SIN)
+         p.f_N_ac * (p.k_lysis * Xac) + ...      % Producción de SIN por lisis de biomasa acetoclástica (Xac → SIN)
+         p.f_N_h2 * (p.k_lysis * Xh2) + ...      % Producción de SIN por lisis de biomasa hidrogenotrófica (Xh2 → SIN)
+         p.f_N_bu * (p.k_lysis * Xbu) + ...      % Producción de SIN por lisis de biomasa butirato-degradadora (Xbu → SIN)
+         p.f_N_pro * (p.k_lysis * Xpro) - ...    % Producción de SIN por lisis de biomasa propionato-degradadora (Xpro → SIN)
+         p.f_N_ac * rho_crecimiento_ac - ...     % Consumo de SIN por crecimiento de biomasa acetoclástica (Xac)
+         p.f_N_h2 * rho_crecimiento_h2 - ...     % Consumo de SIN por crecimiento de biomasa hidrogenotrófica (Xh2)
+         p.f_N_bu * rho_crecimiento_bu - ...     % Consumo de SIN por crecimiento de biomasa butirato-degradadora (Xbu)
+         p.f_N_pro * rho_crecimiento_pro - ...   % Consumo de SIN por crecimiento de biomasa propionato-degradadora (Xpro)
+         (p.k_L_a_NH3 * (TAN - p.P_gas_NH3 / p.K_H_NH3)); % Transferencia de NH3 a la fase gaseosa
+
+% 20) dXsu/dt — Biomasa acidogénica (Xsu_bio)
+% Crecimiento por consumo de azúcares (Ssu → Xsu)
+% Pérdida por decaimiento y lisis
+dX(20) = p.Y_su * p.mu_max_su * (Ssu / (p.K_s_su + Ssu)) * Xsu_bio - (p.k_dec * Xsu_bio) - (p.k_lysis * Xsu_bio);
+
+% 21) dXc/dt — Particulado Compuesto (Xc)
+% Producción por lisis de biomasas (Xac, Xh2, Xbu, Xpro, Xsu_bio)
+% Consumo por disgregación a Xch, Xpr y Xli
+dX(21) = p.k_lysis * (Xac + Xh2 + Xbu + Xpro + Xsu_bio) ...  % Producción por lisis
+         - p.k_dis * Xc;                                     % Hidrólisis de Xc a fracciones biodegradables
+end
+
+function pH = pH_calculo_ADM1(SIC, SIN, Ka_co2, Ka_nh3, Alcalinidad_inicial)
+% Esta función calcula el pH a partir de las variables del modelo ADM1
+% mediante un balance de cargas.
+
+% Constante del producto iónico del agua (Kw)
+Kw = 1e-14;
+options = optimset('Display', 'off'); % Evita warnings en consola
+ % Prealocar vector de pH
+    pH = zeros(length(SIC), 1);
+
+    for i = 1:length(SIC)
+        SICi = SIC(i);
+        SINi = SIN(i);
+
+        % Función de balance de cargas
+        f = @(H) ...
+            (SICi * Ka_co2 / (Ka_co2 + H)) + ...
+            (SINi * Ka_nh3 / (Ka_nh3 + H)) - ...
+            Alcalinidad_inicial - Kw/H + H;
+
+        try
+            H0 = 10^-7; % pH inicial 7
+            H_sol = fsolve(f, H0, options);
+            if H_sol > 0
+                pH(i) = -log10(H_sol);
+            else
+                pH(i) = NaN;
+            end
+        catch
+            pH(i) = NaN;
+        end
+    end
+end
